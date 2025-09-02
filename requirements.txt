@@ -1,0 +1,46 @@
+# Web framework and server
+fastapi>=0.104.0
+uvicorn>=0.24.0
+
+# OpenSearch client
+opensearch-py>=2.4.0
+
+# AWS authentication
+requests-aws4auth>=1.2.3
+boto3>=1.34.0
+
+# OpenAI client
+openai>=1.6.0
+
+# CLI interface
+typer>=0.9.0
+
+# Data models and validation
+pydantic>=2.5.0
+
+# Environment variables
+python-dotenv>=1.0.0
+
+# Numerical computing
+numpy>=1.24.0
+
+# Text processing
+sentence-transformers>=2.2.2
+
+# Testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+
+# Type checking and linting
+mypy>=1.7.0
+ruff>=0.1.6
+
+# HTTP requests
+httpx>=0.25.0
+
+# Document processing
+python-docx>=1.1.0
+
+# Monitoring and security
+slowapi>=0.1.8
+python-json-logger>=2.0.7

@@ -1,0 +1,279 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  lint-and-type-check:
+    runs-on: ubuntu-latest
+    name: Lint and Type Check
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install ruff mypy
+        pip install -r requirements.txt
+    
+    - name: Run ruff linting
+      run: |
+        ruff check .
+        ruff format --check .
+    
+    - name: Run mypy type checking
+      run: |
+        mypy app --ignore-missing-imports --no-strict-optional
+      continue-on-error: true  # Don't fail build on type errors, but show them
+
+  test:
+    runs-on: ubuntu-latest
+    name: Run Tests
+    
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.10", "3.11"]
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+    
+    - name: Run unit tests
+      run: |
+        pytest tests/test_domain_entities.py -v
+        pytest tests/test_utils_parsers.py -v
+        pytest tests/test_utils_chunking.py -v
+        pytest tests/test_utils_quotes.py -v
+    
+    - name: Run smoke tests (no external dependencies)
+      run: |
+        pytest tests/test_smoke_pipeline.py -v
+      env:
+        # Mock environment variables for testing
+        OPENSEARCH_URL: "http://localhost:9200"
+        OPENAI_API_KEY: "test-key-for-mocking"
+        EMBEDDING_MODEL: "text-embedding-3-small"
+        LLM_MODEL: "gpt-4o-mini"
+
+  security-check:
+    runs-on: ubuntu-latest
+    name: Security Check
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install bandit
+      run: |
+        python -m pip install --upgrade pip
+        pip install bandit[toml]
+    
+    - name: Run bandit security linter
+      run: |
+        bandit -r app/ -f json -o bandit-report.json || true
+        bandit -r app/ --severity-level medium
+      continue-on-error: true
+    
+    - name: Check for secrets in repo
+      uses: trufflesecurity/trufflehog@main
+      with:
+        path: ./
+        base: main
+        head: HEAD
+        extra_args: --debug --only-verified
+
+  build-test:
+    runs-on: ubuntu-latest
+    name: Test Docker Build
+    needs: [lint-and-type-check, test]
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Build Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        push: false
+        tags: voltura-rag:test
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+    
+    - name: Test Docker image runs
+      run: |
+        docker run --rm voltura-rag:test python -c "import app.domain.entities; print('✅ Import test passed')"
+
+  integration-test:
+    runs-on: ubuntu-latest
+    name: Integration Test with OpenSearch
+    needs: [test]
+    
+    services:
+      opensearch:
+        image: opensearchproject/opensearch:2.11.0
+        ports:
+          - 9200:9200
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: true
+          OPENSEARCH_INITIAL_ADMIN_PASSWORD: admin123!@#
+        options: >-
+          --health-cmd "curl -f http://localhost:9200/_cluster/health"
+          --health-interval 30s
+          --health-timeout 10s
+          --health-retries 5
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+    
+    - name: Wait for OpenSearch
+      run: |
+        for i in {1..30}; do
+          if curl -f http://localhost:9200/_cluster/health; then
+            echo "OpenSearch is ready"
+            break
+          fi
+          echo "Waiting for OpenSearch... ($i/30)"
+          sleep 5
+        done
+    
+    - name: Test OpenSearch connection
+      run: |
+        python -c "
+        import asyncio
+        from app.adapters.opensearch.repository import OpenSearchVectorStore
+        
+        async def test():
+            try:
+                store = OpenSearchVectorStore()
+                await store.create_index(384)
+                exists = await store.index_exists()
+                print(f'✅ OpenSearch test passed: index_exists={exists}')
+                await store.delete_index()
+            except Exception as e:
+                print(f'❌ OpenSearch test failed: {e}')
+                raise
+        
+        asyncio.run(test())
+        "
+      env:
+        OPENSEARCH_URL: "http://localhost:9200"
+        OPENSEARCH_USERNAME: "admin"
+        OPENSEARCH_PASSWORD: "admin123!@#"
+        USE_SIGV4_AUTH: "false"
+
+  validate-documentation:
+    runs-on: ubuntu-latest
+    name: Validate Documentation
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Check README has required sections
+      run: |
+        grep -q "Quickstart" README.md
+        grep -q "Troubleshooting" README.md
+        grep -q "Environment" README.md
+        echo "✅ README validation passed"
+    
+    - name: Check .env.example exists and has required vars
+      run: |
+        test -f .env.example
+        grep -q "OPENSEARCH_URL" .env.example
+        grep -q "OPENAI_API_KEY" .env.example
+        grep -q "EMBEDDING_MODEL" .env.example
+        echo "✅ .env.example validation passed"
+    
+    - name: Validate requirements.txt
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt --dry-run
+        echo "✅ requirements.txt validation passed"
+
+  release:
+    runs-on: ubuntu-latest
+    name: Release
+    needs: [lint-and-type-check, test, security-check, build-test, integration-test, validate-documentation]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Log in to Docker Hub (if secrets available)
+      if: ${{ secrets.DOCKER_HUB_TOKEN }}
+      uses: docker/login-action@v3
+      with:
+        username: ${{ secrets.DOCKER_HUB_USERNAME }}
+        password: ${{ secrets.DOCKER_HUB_TOKEN }}
+    
+    - name: Build and push Docker image
+      if: ${{ secrets.DOCKER_HUB_TOKEN }}
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        push: true
+        tags: |
+          ${{ secrets.DOCKER_HUB_USERNAME }}/voltura-rag:latest
+          ${{ secrets.DOCKER_HUB_USERNAME }}/voltura-rag:${{ github.sha }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+    
+    - name: Create GitHub Release
+      if: ${{ secrets.GITHUB_TOKEN }}
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: v${{ github.run_number }}
+        release_name: Release v${{ github.run_number }}
+        body: |
+          Automated release from main branch
+          
+          Changes in this release:
+          - Latest code from commit ${{ github.sha }}
+          - All CI/CD checks passed
+        draft: false
+        prerelease: false

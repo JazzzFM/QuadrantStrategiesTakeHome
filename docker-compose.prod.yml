@@ -1,0 +1,247 @@
+version: '3.8'
+
+services:
+  # Main RAG application
+  voltura-rag:
+    build:
+      context: .
+      target: production
+    image: voltura-rag:latest
+    container_name: voltura-rag-app
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      - OPENSEARCH_URL=${OPENSEARCH_URL}
+      - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
+      - USE_SIGV4_AUTH=${USE_SIGV4_AUTH:-false}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - CHUNK_SIZE=${CHUNK_SIZE:-800}
+      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-150}
+      - TOP_K=${TOP_K:-6}
+      - MAX_QUOTES=${MAX_QUOTES:-6}
+    volumes:
+      - ./data:/app/data:ro
+      - ./logs:/app/logs
+      - backup_data:/app/backups
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    networks:
+      - rag_network
+    labels:
+      - "com.voltura.service=rag-app"
+      - "com.voltura.environment=production"
+
+  # OpenSearch for local development/testing
+  opensearch:
+    image: opensearchproject/opensearch:2.11.0
+    container_name: voltura-opensearch
+    environment:
+      - cluster.name=voltura-opensearch-cluster
+      - node.name=voltura-opensearch
+      - discovery.seed_hosts=voltura-opensearch
+      - cluster.initial_cluster_manager_nodes=voltura-opensearch
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
+      - "DISABLE_INSTALL_DEMO_CONFIG=true"
+      - "DISABLE_SECURITY_PLUGIN=true"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+      - opensearch_backup:/usr/share/opensearch/backup
+    ports:
+      - "${OPENSEARCH_PORT:-9200}:9200"
+      - "9600:9600"
+    networks:
+      - rag_network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    profiles:
+      - local
+
+  # Reverse proxy with SSL termination
+  nginx:
+    image: nginx:alpine
+    container_name: voltura-nginx
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - ./nginx/static:/var/www/static:ro
+    depends_on:
+      - voltura-rag
+    restart: unless-stopped
+    networks:
+      - rag_network
+    labels:
+      - "com.voltura.service=nginx"
+      - "com.voltura.environment=production"
+    profiles:
+      - nginx
+
+  # Redis for caching (optional)
+  redis:
+    image: redis:7-alpine
+    container_name: voltura-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    networks:
+      - rag_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    profiles:
+      - caching
+
+  # Monitoring with Prometheus
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: voltura-prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    restart: unless-stopped
+    networks:
+      - rag_network
+    profiles:
+      - monitoring
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: voltura-grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    restart: unless-stopped
+    networks:
+      - rag_network
+    depends_on:
+      - prometheus
+    profiles:
+      - monitoring
+
+  # Log aggregation with Loki
+  loki:
+    image: grafana/loki:latest
+    container_name: voltura-loki
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./monitoring/loki.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/tmp/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    restart: unless-stopped
+    networks:
+      - rag_network
+    profiles:
+      - monitoring
+
+  # Log shipping with Promtail
+  promtail:
+    image: grafana/promtail:latest
+    container_name: voltura-promtail
+    volumes:
+      - ./logs:/var/log/app:ro
+      - ./monitoring/promtail.yml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: -config.file=/etc/promtail/config.yml
+    restart: unless-stopped
+    networks:
+      - rag_network
+    depends_on:
+      - loki
+    profiles:
+      - monitoring
+
+  # Backup service
+  backup:
+    build:
+      context: .
+      target: cli
+    image: voltura-rag:latest
+    container_name: voltura-backup
+    volumes:
+      - ./data:/app/data:ro
+      - backup_data:/app/backups
+      - ./scripts:/app/scripts:ro
+    environment:
+      - OPENSEARCH_URL=http://opensearch:9200
+      - BACKUP_DIR=/app/backups
+      - S3_BACKUP_BUCKET=${S3_BACKUP_BUCKET:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+    command: ["sh", "-c", "while true; do /app/scripts/backup_restore.sh backup-full && sleep 86400; done"]
+    restart: unless-stopped
+    networks:
+      - rag_network
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    profiles:
+      - backup
+
+networks:
+  rag_network:
+    driver: bridge
+    name: voltura_rag_network
+
+volumes:
+  opensearch_data:
+    name: voltura_opensearch_data
+  opensearch_backup:
+    name: voltura_opensearch_backup
+  redis_data:
+    name: voltura_redis_data
+  prometheus_data:
+    name: voltura_prometheus_data
+  grafana_data:
+    name: voltura_grafana_data
+  loki_data:
+    name: voltura_loki_data
+  backup_data:
+    name: voltura_backup_data
