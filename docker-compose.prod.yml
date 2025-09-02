@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # Main RAG application
   voltura-rag:
@@ -8,13 +6,14 @@ services:
       target: production
     image: voltura-rag:latest
     container_name: voltura-rag-app
+    mem_limit: 2g
     ports:
       - "${APP_PORT:-8000}:8000"
     environment:
-      - OPENSEARCH_URL=${OPENSEARCH_URL}
+      - OPENSEARCH_URL=http://opensearch:9200
       - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-admin}
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
-      - USE_SIGV4_AUTH=${USE_SIGV4_AUTH:-false}
+      - USE_SIGV4_AUTH=false
       - AWS_REGION=${AWS_REGION:-us-east-1}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
@@ -34,51 +33,14 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
-    depends_on:
-      opensearch:
-        condition: service_healthy
+    
     networks:
       - rag_network
     labels:
       - "com.voltura.service=rag-app"
       - "com.voltura.environment=production"
 
-  # OpenSearch for local development/testing
-  opensearch:
-    image: opensearchproject/opensearch:2.11.0
-    container_name: voltura-opensearch
-    environment:
-      - cluster.name=voltura-opensearch-cluster
-      - node.name=voltura-opensearch
-      - discovery.seed_hosts=voltura-opensearch
-      - cluster.initial_cluster_manager_nodes=voltura-opensearch
-      - bootstrap.memory_lock=true
-      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
-      - "DISABLE_INSTALL_DEMO_CONFIG=true"
-      - "DISABLE_SECURITY_PLUGIN=true"
-    ulimits:
-      memlock:
-        soft: -1
-        hard: -1
-      nofile:
-        soft: 65536
-        hard: 65536
-    volumes:
-      - opensearch_data:/usr/share/opensearch/data
-      - opensearch_backup:/usr/share/opensearch/backup
-    ports:
-      - "${OPENSEARCH_PORT:-9200}:9200"
-      - "9600:9600"
-    networks:
-      - rag_network
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 60s
-    profiles:
-      - local
+  
 
   # Reverse proxy with SSL termination
   nginx:
@@ -219,9 +181,7 @@ services:
     restart: unless-stopped
     networks:
       - rag_network
-    depends_on:
-      opensearch:
-        condition: service_healthy
+    
     profiles:
       - backup
 

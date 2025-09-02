@@ -1,0 +1,68 @@
+services:
+  # Ollama LLM service
+  ollama:
+    image: ollama/ollama:latest
+    container_name: voltura-ollama
+    ports:
+      - "11435:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # Main RAG application with ChromaDB + Ollama
+  voltura-rag:
+    build:
+      context: .
+      target: production
+    image: voltura-rag:latest
+    container_name: voltura-rag-app
+    user: root
+    ports:
+      - "8000:8000"
+    environment:
+      # Vector Store Configuration
+      - VECTOR_STORE=chroma
+      - CHROMA_COLLECTION=voltura_focus_groups
+      
+      # Embedding Configuration (offline)
+      - EMBEDDING_CLIENT=sentence-transformers
+      - EMBEDDING_MODEL=all-MiniLM-L6-v2
+      
+      # LLM Configuration (local via Ollama)
+      - LLM_CLIENT=ollama
+      - LLM_MODEL=qwen2.5:1.5b
+      - OLLAMA_BASE_URL=http://ollama:11434
+      
+      # RAG Pipeline Configuration
+      - CHUNK_SIZE=800
+      - CHUNK_OVERLAP=150
+      - TOP_K=6
+      - MAX_QUOTES=6
+    volumes:
+      - ./data:/app/data:ro
+      - ./chroma_db:/app/chroma_db
+      - ./logs:/app/logs
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s  # Longer start time for model downloads
+
+networks:
+  default:
+    name: voltura_rag_local
+
+volumes:
+  ollama_data:
+    name: voltura_ollama_data

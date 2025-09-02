@@ -1,5 +1,5 @@
 # Multi-stage build for Voltura Motors RAG System
-FROM python:3.11-slim as base
+FROM python:3.11-slim AS base
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1
@@ -22,7 +22,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Development stage
-FROM base as development
+FROM base AS development
 
 # Install additional development dependencies
 RUN pip install --no-cache-dir \
@@ -43,7 +43,7 @@ USER appuser
 CMD ["pytest", "-v"]
 
 # Production stage
-FROM base as production
+FROM base AS production
 
 # Copy only necessary files
 COPY app/ ./app/
@@ -70,7 +70,7 @@ EXPOSE 8000
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
 
 # CLI stage - for running CLI commands
-FROM production as cli
+FROM production AS cli
 
 # Override entrypoint for CLI usage
 ENTRYPOINT ["python", "-m", "app.cli"]

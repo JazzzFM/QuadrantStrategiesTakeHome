@@ -15,12 +15,15 @@ from slowapi.errors import RateLimitExceeded
 from dotenv import load_dotenv
 
 # Load environment variables
-load_dotenv()
+load_dotenv(override=True)
 
 from app.application.rag_service import RAGService
 from app.adapters.opensearch.repository import OpenSearchVectorStore
+from app.adapters.chroma.repository import ChromaVectorStore
 from app.adapters.embeddings.openai_client import OpenAIEmbeddingClient
+from app.adapters.embeddings.sentence_transformers_client import SentenceTransformersClient
 from app.adapters.llm.openai_client import OpenAILLMClient
+from app.adapters.llm.ollama_client import OllamaLLMClient
 from app.api.models import QuestionRequest, AnswerResponse, HealthResponse, QuoteResponse
 from app.domain.errors import RAGError
 from app.utils.logging import logger, log_api_request, log_error
@@ -78,10 +81,32 @@ async def lifespan(app: FastAPI):
     # Startup
     try:
         print("🚀 Initializing RAG service...")
+
+        vector_store_name = os.getenv("VECTOR_STORE", "chroma").lower()
+        if vector_store_name == "opensearch":
+            vector_store = OpenSearchVectorStore()
+        elif vector_store_name == "chroma":
+            vector_store = ChromaVectorStore()
+        else:
+            raise ValueError(f"Unsupported vector store: {vector_store_name}")
         
-        vector_store = OpenSearchVectorStore()
-        embedding_client = OpenAIEmbeddingClient()
-        llm_client = OpenAILLMClient()
+        # Select embedding client based on configuration
+        embedding_client_name = os.getenv("EMBEDDING_CLIENT", "openai").lower()
+        if embedding_client_name == "sentence-transformers":
+            embedding_client = SentenceTransformersClient()
+        elif embedding_client_name == "openai":
+            embedding_client = OpenAIEmbeddingClient()
+        else:
+            raise ValueError(f"Unsupported embedding client: {embedding_client_name}")
+            
+        # Select LLM client based on configuration
+        llm_client_name = os.getenv("LLM_CLIENT", "openai").lower()
+        if llm_client_name == "ollama":
+            llm_client = OllamaLLMClient()
+        elif llm_client_name == "openai":
+            llm_client = OpenAILLMClient()
+        else:
+            raise ValueError(f"Unsupported LLM client: {llm_client_name}")
         
         rag_service = RAGService(
             vector_store=vector_store,
@@ -161,13 +186,13 @@ async def health_check(service: RAGService = Depends(get_rag_service)):
 @app.post("/ask", response_model=AnswerResponse)
 @limiter.limit("10/minute")  # Rate limit: 10 requests per minute per IP
 async def ask_question(
-    request_obj: Request,
+    request: Request,
     question_request: QuestionRequest,
     service: RAGService = Depends(get_rag_service)
 ):
     """Ask a question and get an answer with supporting quotes."""
     start_time = time.time()
-    request_id = getattr(request_obj.state, 'request_id', str(uuid.uuid4()))
+    request_id = getattr(request.state, 'request_id', str(uuid.uuid4()))
     
     try:
         logger.info(

@@ -9,7 +9,7 @@ import typer
 from dotenv import load_dotenv
 
 # Load environment variables
-load_dotenv()
+load_dotenv(override=True)
 
 # Add the project root to Python path for imports
 project_root = Path(__file__).parent.parent.parent
@@ -17,8 +17,11 @@ sys.path.insert(0, str(project_root))
 
 from app.application.rag_service import RAGService
 from app.adapters.opensearch.repository import OpenSearchVectorStore
+from app.adapters.chroma.repository import ChromaVectorStore
 from app.adapters.embeddings.openai_client import OpenAIEmbeddingClient
+from app.adapters.embeddings.sentence_transformers_client import SentenceTransformersClient
 from app.adapters.llm.openai_client import OpenAILLMClient
+from app.adapters.llm.ollama_client import OllamaLLMClient
 from app.utils.parsers import parse_transcript_file
 from app.utils.chunking import chunk_transcript_entries
 
@@ -27,9 +30,31 @@ app = typer.Typer(help="Voltura Motors Focus Group RAG CLI")
 
 def create_rag_service() -> RAGService:
     """Create a RAG service with configured adapters."""
-    vector_store = OpenSearchVectorStore()
-    embedding_client = OpenAIEmbeddingClient()
-    llm_client = OpenAILLMClient()
+    vector_store_name = os.getenv("VECTOR_STORE", "chroma").lower()
+    if vector_store_name == "opensearch":
+        vector_store = OpenSearchVectorStore()
+    elif vector_store_name == "chroma":
+        vector_store = ChromaVectorStore()
+    else:
+        raise ValueError(f"Unsupported vector store: {vector_store_name}")
+
+    # Select embedding client based on configuration
+    embedding_client_name = os.getenv("EMBEDDING_CLIENT", "openai").lower()
+    if embedding_client_name == "sentence-transformers":
+        embedding_client = SentenceTransformersClient()
+    elif embedding_client_name == "openai":
+        embedding_client = OpenAIEmbeddingClient()
+    else:
+        raise ValueError(f"Unsupported embedding client: {embedding_client_name}")
+    
+    # Select LLM client based on configuration
+    llm_client_name = os.getenv("LLM_CLIENT", "openai").lower()
+    if llm_client_name == "ollama":
+        llm_client = OllamaLLMClient()
+    elif llm_client_name == "openai":
+        llm_client = OpenAILLMClient()
+    else:
+        raise ValueError(f"Unsupported LLM client: {llm_client_name}")
     
     return RAGService(
         vector_store=vector_store,

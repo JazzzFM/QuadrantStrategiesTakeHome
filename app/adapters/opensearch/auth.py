@@ -4,7 +4,7 @@ import os
 from typing import Optional, Dict, Any
 import boto3
 from requests_aws4auth import AWS4Auth
-from opensearchpy import OpenSearch
+from opensearchpy import OpenSearch, RequestsHttpConnection
 
 
 def create_opensearch_client() -> OpenSearch:
@@ -47,7 +47,7 @@ def _create_sigv4_client(opensearch_url: str) -> OpenSearch:
         http_auth=awsauth,
         use_ssl=True,
         verify_certs=True,
-        connection_class='RequestsHttpConnection'
+        connection_class=RequestsHttpConnection
     )
 
 
