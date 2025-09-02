@@ -17,7 +17,7 @@ class OllamaLLMClient(LLMClient):
     def __init__(self, base_url: str = None, model: str = None):
         self.base_url = base_url or os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
         self.model = model or os.getenv('LLM_MODEL', 'llama3.2:3b')
-        self.timeout = 30.0
+        self.timeout = 120.0
         
     async def generate_answer(self, question: str, context_chunks: list, max_quotes: int = 6) -> dict:
         """Generate an answer using Ollama."""

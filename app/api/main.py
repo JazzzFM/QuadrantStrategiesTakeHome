@@ -100,13 +100,11 @@ async def lifespan(app: FastAPI):
             raise ValueError(f"Unsupported embedding client: {embedding_client_name}")
             
         # Select LLM client based on configuration
-        llm_client_name = os.getenv("LLM_CLIENT", "openai").lower()
+        llm_client_name = os.getenv("LLM_CLIENT", "ollama").lower()
         if llm_client_name == "ollama":
             llm_client = OllamaLLMClient()
-        elif llm_client_name == "openai":
-            llm_client = OpenAILLMClient()
         else:
-            raise ValueError(f"Unsupported LLM client: {llm_client_name}")
+            raise ValueError(f"Unsupported LLM client: {llm_client_name}. Only 'ollama' is supported in this configuration.")
         
         rag_service = RAGService(
             vector_store=vector_store,
